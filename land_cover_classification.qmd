@@ -299,3 +299,121 @@ cart_model <- rpart(as.factor(class)~.,
 plot(cart_model, uniform = T, main = "Classification Tree")
 text(cart_model, cex = 0.3)
 ```
+
+Now we use the model to predict land cover type for each pixel in the original raster.
+
+```{r Predict}
+#| echo: True
+#| eval: False
+
+# Run the model
+classified <- predict(rgb2, cart_model, na.rm = T)
+
+# Plot it
+plot(classified)
+```
+
+This shows the probability for each pixel that it belongs to a particular land cover class. Which is an interesting output, but not yet super useful. To make it more useful we are going to combine these and have each pixel take the value of whatever class has the highest probability at that point.
+
+```{r Combine}
+#| echo: True
+#| eval: True
+
+# Find the higest probability for each pixel
+land_cover <- which.max(classified)
+
+# Plot the map
+plot(land_cover)
+```
+
+Now let's make the map nicer.
+
+```{r Nice_Map}
+#| echo: True
+#| eval: True
+
+cls <- c("alpine", "forest", "irrigated", "rangeland")
+df <- data.frame(id = 1:4, class = cls)
+levels(land_cover) <- df
+my_colors <- c("skyblue", "brown", "lightgreen", "yellow")
+plot(land_cover, col=my_colors)
+```
+
+It appears to have done a reasonably good job identifying forest and rangeland, but it is clearly way over-prescribing alpine. Before we dig into improving the model, I want to do some k-fold validation to quantify the accuracy so we can track improvements.
+
+```{r K_Fold}
+#| echo: True
+#| eval: True
+
+k <- 5
+j <- sample(rep(1:k, each = round(nrow(samp_data))/k))
+
+x <- list()
+
+for (k in 1:5) {
+  train <- samp_data[j != k, ]
+  test <- samp_data[j == k, ]
+  cart <- rpart(as.factor(class)~., data = train, method = "class", minsplit = 5)
+  pclass <- predict(cart, test, na.rm = T)
+  pc <- apply(pclass, 1, which.max)
+  pc <- colnames(pclass)[pc]
+  x[[k]] <- cbind(test$class, pc)
+}
+
+y <- do.call(rbind, x)
+y <- data.frame(y)
+colnames(y) <- c("observed", "predicted")
+
+conmat <- table(y)
+print(conmat)
+```
+
+That confusion table isn't awful, but it isn't great either. Let's compute the overall accuracy statistic.
+
+```{r Accuracy_Stat}
+#| echo: True
+#| Eval: True
+
+# Total number of cases
+n <- sum(conmat)
+
+# Correct cases per class
+diag <- diag(conmat)
+
+# Overall accuracy statistic (corect cases out of total cases)
+overall_acc <- sum(diag) / n
+overall_acc
+```
+
+Well, that's not great. Somewhat better than random, but nowhere near as good as it should be.
+
+## Convoluted Neural Net
+
+First, let's see if we can get a piece of the raster turned into a tensor.
+
+```{r}
+library(torch)
+
+
+#aoi <- drawFeatures(draw_map)
+
+#aoi <- vect(aoi)
+
+#writeVector(aoi, "./data/aoi.kml")
+
+# Trim a piece of the data 
+aoi <- vect("./data/aoi.kml")
+
+# Turn it into an array
+rgb_array <- rgb2 |> 
+  crop(aoi) |>
+  as.array()
+
+# Convert to a tensor
+t1 <- torch_tensor(rgb_array, device = "cuda")
+
+# Check the shape
+t1$shape
+t1$device
+t1
+```

@@ -1,0 +1,113 @@
+---
+title: "Land_Cover_CNN"
+format: gfm
+editor: visual
+---
+
+# Land Cover CNN
+
+## Summary
+
+For practice I am going to train a neural net to perform land cover classification on Sentinel-1 data using the National Land Cover Database to provide training masks. To keep the task manageable, we are only going to train this model on Montana.
+
+## Plan
+
+- Obtain a vector of Montana.
+
+- Sample the vector 1500 times to obtain 1500 non-overlapping 256x256 patches.
+
+- Use RSTAC to download the Sentinel-1 and NCLD data that corresponds to the patches.
+
+- Separate the patches into training, validation, and test sets.
+
+- Train a convolutional neural net to segment based on NCLD data.
+
+- Test it to see how well it generalizes.
+
+- Success conditions are 90% accuracy.
+
+## Packages
+
+```{r}
+library(tidyverse)
+library(rstac)
+library(terra)
+library(sf)
+library(keras3)
+```
+
+## Data
+
+First step, Montana.
+
+```{r}
+
+mt_boundary <- arcgislayers::arc_read("https://gisservice.mt.gov/arcgis/rest/services/msdi_administrative_boundaries_map_v1/MapServer/9")
+
+ggplot() + 
+  geom_sf(data = mt_boundary)
+```
+
+Beautiful!
+
+Now let's sample this bad boy 1,500 times.
+
+```{r}
+# Generate 1500 random samples within Montana
+sample_centroids <- st_sample(mt_boundary, 1500)
+
+ggplot() +
+  geom_sf(data = mt_boundary) +
+  geom_sf(data = sample_centroids)
+```
+
+Cool. Now I need to turn each one of these points into a square. My thinking is that I should be able to map across them, treating the point as the centroid of each swatch and adding/subtracting a certain sum to the lat and long to expand the point into a polygon.
+
+```{r}
+
+swatch_func <- function(x, size) {
+  # This function takes an sf_point object and uses it to construct a square swatch
+  # with the point as a centroid.
+  # ARGS: x - an sf_point
+  #       size - the desired side length of the square swatch in the same units as the
+  #              input point.
+  # RETURNS: an sf_polygon
+  
+  y <- size / 2
+  
+  se <- c((x[[1]] - y), (x[[2]] - y)) 
+  sw <- c((x[[1]] + y), (x[[2]] - y))
+  nw <- c((x[[1]] + y), (x[[2]] + y))
+  ne <- c((x[[1]] - y), (x[[2]] + y))
+  
+  coords <- list(rbind(se, sw, nw, ne, se))
+  
+  st_polygon(coords)
+}
+
+
+swatch_list <- map2(sample_centroids, 200, swatch_func) |> 
+  # surns the list into an sfc and sets the crs to match the others
+  st_sfc(crs = 103093) 
+
+ggplot() +
+  geom_sf(data = mt_boundary) +
+  geom_sf(data = swatch_list)
+```
+
+Okay, that's 1500 200m x 200m polygons within Montana. For data cleanliness reasons, I should also probably make sure none of them are overlapping. Then I'll be ready to use these polygons to pull data from rstac to train my model on.
+
+```{r}
+intersect_check <- st_intersects(swatch_list)
+
+for (i in 1:length(swatch_list)) {
+  length_check <- length(intersect_check[[i]])
+  ifelse(length_check > 1, 
+         print(paste("Polygon at index", i, "intersects another.")),
+         NA)
+}
+```
+
+It looks like we have zero overlaps for this particular sampling, which is pretty nice. That may change as I move forward, but for now this is a satisfactory result. I suspect I will have to increase the polygon size before feeding them into the CNN since a 200m x 200m swatch at 10m resolution would only give me 20 x 20 pixel images, which are probably too small for my purposes.
+
+When I do so it may be worthwhile to write a function that automatically checks for overlap and resamples until the desired number of non-overlapping samples is achieved.
