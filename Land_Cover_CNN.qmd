@@ -86,7 +86,7 @@ swatch_func <- function(x, size) {
 }
 
 
-swatch_list <- map2(sample_centroids, 200, swatch_func) |> 
+swatch_list <- map2(sample_centroids, 100, swatch_func) |> 
   # surns the list into an sfc and sets the crs to match the others
   st_sfc(crs = 103093) 
 
@@ -98,16 +98,34 @@ ggplot() +
 Okay, that's 1500 200m x 200m polygons within Montana. For data cleanliness reasons, I should also probably make sure none of them are overlapping. Then I'll be ready to use these polygons to pull data from rstac to train my model on.
 
 ```{r}
-intersect_check <- st_intersects(swatch_list)
-
-for (i in 1:length(swatch_list)) {
-  length_check <- length(intersect_check[[i]])
-  ifelse(length_check > 1, 
-         print(paste("Polygon at index", i, "intersects another.")),
-         NA)
+intersect_checker <- function(x) {
+  # A function that checks for intersections.
+  # ARGS: x - an sfc of polygons
+  # RETURNS: prints the index of each intersected polygon
+  
+  intersect_check <- st_intersects(x)
+  
+  for (i in 1:length(x)) {
+    length_check <- length(intersect_check[[i]])
+    ifelse(length_check > 1, 
+          print(paste("Polygon at index", i, "intersects another.")),
+          NA)
+  }
 }
+
+intersect_checker(swatch_list)
 ```
 
 It looks like we have zero overlaps for this particular sampling, which is pretty nice. That may change as I move forward, but for now this is a satisfactory result. I suspect I will have to increase the polygon size before feeding them into the CNN since a 200m x 200m swatch at 10m resolution would only give me 20 x 20 pixel images, which are probably too small for my purposes.
 
 When I do so it may be worthwhile to write a function that automatically checks for overlap and resamples until the desired number of non-overlapping samples is achieved.
+
+```{r}
+
+swatch_list <- map2(sample_centroids, 512, swatch_func) |> 
+  st_sfc(crs = 103093)
+
+intersect_checker(swatch_list)
+```
+
+Now we have some intersections. We'll rewrite the swatch func to have a boundary and an n argument and make the entire sampling and polygonizing process happen in one function such that you are guaranteed n number of non-overlapping polygons of size x within the specified boundary, assuming that is possible.
