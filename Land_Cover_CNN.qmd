@@ -102,15 +102,18 @@ intersect_checker <- function(x) {
   # A function that checks for intersections.
   # ARGS: x - an sfc of polygons
   # RETURNS: prints the index of each intersected polygon
+  index_vector <- c()
   
   intersect_check <- st_intersects(x)
   
   for (i in 1:length(x)) {
     length_check <- length(intersect_check[[i]])
-    ifelse(length_check > 1, 
-          print(paste("Polygon at index", i, "intersects another.")),
-          NA)
+    if (length_check > 1) {
+      print(paste("Polygon at index", i, "intersects another."))
+      index_vector <- append(index_vector, i)
+    }
   }
+  index_vector
 }
 
 intersect_checker(swatch_list)
@@ -129,3 +132,50 @@ intersect_checker(swatch_list)
 ```
 
 Now we have some intersections. We'll rewrite the swatch func to have a boundary and an n argument and make the entire sampling and polygonizing process happen in one function such that you are guaranteed n number of non-overlapping polygons of size x within the specified boundary, assuming that is possible.
+
+```{r}
+swatch_sampler <- function(boundary, size, n = 100) {
+  # This function takes an sf_point object and uses it to construct a square swatch
+  # with the point as a centroid.
+  # ARGS: boundary - an sf polygon from which to sample
+  #       size - the desired side length of the square sampleswatch in the same 
+  #              units as the input point.
+  #       n - the number of samples to take
+  # RETURNS: an sfc_polygon
+  
+  sample_centroids <- st_sample(boundary, n)
+  
+  swatches <- map2(sample_centroids, size, swatch_func)
+  
+  intersection_index <- swatches |>
+    st_sfc(crs = st_crs(boundary)) |> 
+    intersect_checker()
+  
+  while (length(intersection_index) > 0) {
+    for (i in intersection_index) {
+      swatches <- swatches[-i]
+    }
+    
+    replacement_swatches <- st_sample(boundary, length(intersection_index)) |> 
+      map2(size, swatch_func)
+    
+    swatches <- c(swatches, replacement_swatches)
+      
+    
+    intersection_index <- swatches |> 
+      st_sfc(crs = st_crs(boundary)) |> 
+      intersect_checker()    
+  }
+  
+  swatches |> 
+    st_sfc(crs = st_crs(boundary))
+}
+
+swatch_list <- swatch_sampler(mt_boundary, 1280, 1500)
+
+ggplot() +
+  geom_sf(data = mt_boundary) +
+  geom_sf(data = swatch_list)
+```
+
+Gorgeous. Now i have a swatch sampler that guarantees n non-overlapping swatches of size x. The next step is to download the data from Microsoft Planetary Computer via `RSTAC`.
