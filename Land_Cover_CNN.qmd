@@ -24,7 +24,7 @@ For practice I am going to train a neural net to perform land cover classificati
 
 - Test it to see how well it generalizes.
 
-- Success conditions are 90% accuracy.
+- Validation data has a minimum assessed accuracy of 75%.
 
 ## Packages
 
@@ -152,16 +152,13 @@ swatch_sampler <- function(boundary, size, n = 100) {
     intersect_checker()
   
   while (length(intersection_index) > 0) {
-    for (i in intersection_index) {
-      swatches <- swatches[-i]
-    }
+    swatches <- swatches[-intersection_index]
     
     replacement_swatches <- st_sample(boundary, length(intersection_index)) |> 
       map2(size, swatch_func)
     
     swatches <- c(swatches, replacement_swatches)
       
-    
     intersection_index <- swatches |> 
       st_sfc(crs = st_crs(boundary)) |> 
       intersect_checker()    
@@ -179,3 +176,140 @@ ggplot() +
 ```
 
 Gorgeous. Now i have a swatch sampler that guarantees n non-overlapping swatches of size x. The next step is to download the data from Microsoft Planetary Computer via `RSTAC`.
+
+```{r}
+
+make_vsicurl_url <- function(base_url, collection) {
+  paste0(
+    "/vsicurl",
+    "?pc_url_signing=yes",
+    "&pc_collection=",
+    collection,
+    "&url=",
+    base_url
+  )
+}
+
+bbox <- swatch_list[1] |> 
+  st_transform(4326) |> 
+  st_bbox()
+
+collection <- "io-lulc-annual-v02"
+
+stac_query <- stac("https://planetarycomputer.microsoft.com/api/stac/v1") |> 
+  stac_search(
+    collections = collection,
+    bbox = bbox,
+    datetime = "2023-02-01"
+  ) |> 
+  get_request()
+
+lcpri_url <- assets_url(stac_query, "data") |> 
+  make_vsicurl_url(collection)
+  
+out_file <- tempfile(fileext = ".tif")
+
+gdal_utils(
+  "warp",
+  source = lcpri_url,
+  destination = out_file,
+  options = c(
+    "-t_srs", st_crs(mt_boundary)$wkt,
+    "-te_srs", st_crs(bbox)$wkt,
+    "-te", bbox
+  )
+)
+```
+
+Well, that's the flow. Now let's write a function that will iterate it across all the swatches.
+
+```{r}
+
+stac_func <- function(x, collection, dates, assets, path, tag) {
+  # A function for automatically downloading swatches of data from Planetary Computer
+  # ARGS: x - an sfc of swatches I want to download
+  #       collection - the PC collection to download from 
+  #                    (https://stacindex.org/catalogs/microsoft-pc#/?t=0)
+  #       path - a path to the folder where the files should be saved
+  #       tag - an optional tag to begin the filename with
+  # RETURNS: Nothing. Saves data to destination.
+  
+  index <- 1
+  for (i in 1:length(x)) {
+    bbox <- x[i] |> 
+      st_transform(4326) |> 
+      st_bbox()
+    
+    stac_query <- stac("https://planetarycomputer.microsoft.com/api/stac/v1") |> 
+      stac_search(
+        collections = collection,
+        bbox = bbox,
+        datetime = dates,
+        limit = 1
+      )
+    
+    executed_stac_query <- get_request(stac_query)
+    
+    lcpri_url <- assets_url(executed_stac_query, assets) |> 
+      make_vsicurl_url(collection)
+    
+    map2(
+      lcpri_url,
+      assets,
+      function(asset_url, asset) {
+        out_file <- paste0(path, collection, "-", tag, "-", index, "-", asset, ".tif")
+    
+        gdal_utils(
+          "warp",
+          source = asset_url,
+          destination = out_file,
+          options = c(
+            "-t_srs", st_crs(mt_boundary)$wkt,
+            "-te_srs", st_crs(bbox)$wkt,
+            "-te", bbox
+          )
+        )
+      }
+    )
+    to_go <- length(x) - index
+    
+    cat(paste0("Swatch ", index, " downloaded to ", out_file, ".\n", 
+                 to_go, " swatches remain.\n"))
+    index <- index + 1
+  }
+}
+```
+
+Now let's download that data.
+
+```{r}
+stac_func(swatch_list, 
+          "io-lulc-annual-v02", 
+          "2023-02-01", 
+          "data", 
+          "./data/CNN/valid/", 
+          "valid")
+```
+
+Now i need to download the Sentinel-2 training data for the same swatches.
+
+```{r}
+collection <- "sentinel-2-l2a"
+
+stac_query <- stac("https://planetarycomputer.microsoft.com/api/stac/v1") |> 
+  stac_search(
+    collections = collection,
+    bbox = bbox,
+    datetime = "2023-06-20/2023-06-30"
+  ) |> 
+  get_request()
+```
+
+```{r}
+stac_func(swatch_list, 
+          "sentinel-2-l2a", 
+          "2023-07-20/2023-07-30",
+          c("B02", "B03", "B04", "B08"), 
+          "./data/CNN/train/",
+          "train")
+```
